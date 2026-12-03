@@ -1,0 +1,120 @@
+# Assignment 2 - gym application: 3 microservices + 2 MongoDBs + NGINX (slide 24).
+# Run:   docker compose up --build
+# Stop:  docker compose down        (add -v only to also delete the saved data)
+#
+# Containers talk to each other by service name and CONTAINER port on the
+# Docker network (lecture 6): http://register:8000, http://trainer:8000,
+# http://schedule1:8080, mongodb://mongo-users:27017 ...
+# Host ports (slide 27): register 5001, schedule 5003, NGINX 80.
+
+services:
+
+  # ---------------------------------------------------------------- databases
+  # Two MongoDB containers from DockerHub. Each keeps its files in a named
+  # volume, so the data survives a crash, a restart and "docker compose down".
+
+  mongo-users:                 # used by register (collection users) and trainer (collection trainers)
+    image: mongo:7
+    volumes:
+      - users-data:/data/db
+    restart: always
+    healthcheck:               # "healthy" only once Mongo really answers
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mongo-schedule:              # used by schedule1 and schedule2 (exercises, appointments)
+    image: mongo:7
+    volumes:
+      - schedule-data:/data/db
+    restart: always
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # ------------------------------------------------------------ microservices
+  # restart: on-failure -> Docker starts the container again whenever its main
+  # process exits with an error, e.g. os._exit(1) from /kill/<svc> (slide 31).
+
+  register:
+    build: ./register
+    ports:
+      - "5001:8000"            # host 5001 -> container 8000 (the gym manager calls it directly)
+    environment:
+      - MONGO_URI=mongodb://mongo-users:27017/
+    depends_on:
+      mongo-users:
+        condition: service_healthy
+    restart: on-failure
+
+  trainer:
+    build: ./trainer
+    expose:
+      - "8000"                 # no host port: only NGINX and schedule reach it
+    environment:
+      - MONGO_URI=mongodb://mongo-users:27017/
+      - REGISTER_URL=http://register:8000
+    depends_on:
+      mongo-users:
+        condition: service_healthy
+      register:
+        condition: service_started
+    restart: on-failure
+
+  schedule1:                   # first schedule instance, gets 3 of every 4 requests from NGINX
+    build: ./schedule
+    ports:
+      - "5003:8080"            # host 5003 -> container 8080 (the gym manager calls it directly)
+    env_file: .env             # NINJA_API_KEY, never written in the code or the Dockerfile
+    environment:
+      - MONGO_URI=mongodb://mongo-schedule:27017/
+      - REGISTER_URL=http://register:8000
+      - TRAINER_URL=http://trainer:8000
+    depends_on:
+      mongo-schedule:
+        condition: service_healthy
+      register:
+        condition: service_started
+      trainer:
+        condition: service_started
+    restart: on-failure
+
+  schedule2:                   # second instance, same image and same database, gets 1 of every 4
+    build: ./schedule
+    expose:
+      - "8080"                 # no host port: only NGINX reaches it (slide 33)
+    env_file: .env
+    environment:
+      - MONGO_URI=mongodb://mongo-schedule:27017/
+      - REGISTER_URL=http://register:8000
+      - TRAINER_URL=http://trainer:8000
+    depends_on:
+      mongo-schedule:
+        condition: service_healthy
+      register:
+        condition: service_started
+      trainer:
+        condition: service_started
+    restart: on-failure
+
+  # ------------------------------------------------------------ reverse proxy
+
+  nginx:
+    image: nginx:1.27
+    ports:
+      - "80:80"                # customers, trainers (and the manager) send requests here
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro   # our routing rules, read-only
+    depends_on:                # NGINX looks up these names when it starts, so start them first
+      - register
+      - trainer
+      - schedule1
+      - schedule2
+    restart: always
+
+volumes:
+  users-data:
+  schedule-data:

@@ -1,0 +1,13 @@
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+*.zip
+.venv/
+.vscode/
+.DS_Store
+# course slides: no permission to redistribute, keep local only
+docs/*.pdf
+.claude/
+# extracted copies of the submission zip
+RonDahan_OfriVaknin/
